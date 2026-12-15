@@ -1,0 +1,8 @@
+.env
+*.log
+__pycache__/
+.DS_Store
+mailing/reports/
+mailing/attachments/*
+!mailing/attachments/.gitkeep
+service-account*.json

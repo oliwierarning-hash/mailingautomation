@@ -1,0 +1,95 @@
+name: Mailing
+
+# Scheduled run: every 30 minutes between 08:00 and 10:59 UTC. The "gate" step only lets a
+# run through when the Berlin local hour is 10 or 11 (this covers summer and winter time),
+# and the script itself never exceeds the daily limit or mails the same address twice, so
+# extra runs on the same day are harmless. If GitHub skips one scheduled run, the next
+# one picks the work up.
+#
+# Scheduled sending is OFF until you create the repository variable MAILING_ACTIVE = yes.
+on:
+  schedule:
+    - cron: "5,35 8-10 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "dry-run = sends and writes nothing; test = 1 email to the test address; send = real run"
+        type: choice
+        options: [dry-run, test, send]
+        default: dry-run
+      test_address:
+        description: "Address for mode = test"
+        required: false
+
+concurrency:
+  group: mailing
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mailing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Gate (local time and on/off switch)
+        id: gate
+        env:
+          ACTIVE: ${{ vars.MAILING_ACTIVE }}
+        run: |
+          H=$(TZ=Europe/Berlin date +%H)
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$ACTIVE" != "yes" ]; then
+            echo "Scheduled sending is off (repository variable MAILING_ACTIVE is not 'yes')."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$H" != "10" ] && [ "$H" != "11" ]; then
+            echo "Berlin hour is $H, skipping."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: mailing/requirements.txt
+
+      - name: Install dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: pip install -r mailing/requirements.txt
+
+      - name: Send
+        if: steps.gate.outputs.run == 'true'
+        working-directory: mailing
+        env:
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          # Optional repository variables (Settings -> Secrets and variables -> Actions -> Variables).
+          # They override config.ini.
+          SHEET_ID: ${{ vars.SHEET_ID }}
+          SMTP_HOST: ${{ vars.SMTP_HOST }}
+          SMTP_PORT: ${{ vars.SMTP_PORT }}
+          MAIL_LOGIN: ${{ vars.MAIL_LOGIN }}
+          MAIL_SENDER_NAME: ${{ vars.MAIL_SENDER_NAME }}
+          MODE: ${{ github.event.inputs.mode || 'send' }}
+          TEST_ADDRESS: ${{ github.event.inputs.test_address }}
+        run: |
+          case "$MODE" in
+            dry-run) python send.py --dry-run ;;
+            test)    python send.py --test "$TEST_ADDRESS" ;;
+            *)       python send.py ;;
+          esac
+
+      - name: Excel report
+        if: always() && steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mailing-report-${{ github.run_id }}
+          path: mailing/reports/*.xlsx
+          if-no-files-found: ignore
+          retention-days: 90

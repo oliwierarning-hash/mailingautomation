@@ -1,0 +1,9 @@
+TODO_CONTENT
+
+Hi {{first_name}},
+
+(Plain-text version of your email. Replace this text. Any column name from your
+sheet header in double curly braces works as a placeholder, e.g. {{company}}.)
+
+Best,
+Your Name
